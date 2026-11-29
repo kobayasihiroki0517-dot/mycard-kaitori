@@ -6,7 +6,7 @@
   python pos_sync.py upload            … 作ったCSVをPOSの「CSVアップロード」から反映（画面で確認してから）
   python pos_sync.py inspect           … 初回のみ：POSの画面の作り（ボタンの位置など）を記録してファイルに保存
 
-・POSの商品マスタCSVは、ドライブの「MyCard買取表\\POS取込」にある最新の item_*.csv を使う
+・POSの商品マスタCSVは、このパソコンの「ダウンロード」フォルダ（またはドライブの POS取込 フォルダ）の最新の item_*.csv を使う
 ・Webの価格は https://kaitori.mycardshop.jp/pos_prices.json（毎日の更新で作り直される）
 ・買取保証（1cm10円など）のカードは書き込まない
 ・POSのログインはこのツールが開くブラウザで、ご自身で行う（パスワードはどこにも保存しない。ログイン状態だけ pos_profile フォルダに残る）
@@ -18,20 +18,26 @@ OUT = os.path.join(HERE, 'POS書き込み')
 PRICES_URL = 'https://kaitori.mycardshop.jp/pos_prices.json'
 
 
-def pos_folder():
+def csv_folders():
+    """商品マスタCSVを探す場所：Googleドライブの POS取込 フォルダ（あれば）と、このパソコンの「ダウンロード」フォルダ"""
+    out = []
     for d in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
         for md in ('マイドライブ', 'My Drive'):
             p = f'{d}:\\{md}\\MyCard買取表\\POS取込'
             if os.path.isdir(p):
-                return p
-    sys.exit('Googleドライブの「マイドライブ\\MyCard買取表\\POS取込」フォルダが見つかりません')
+                out.append(p)
+    dl = os.path.join(os.path.expanduser('~'), 'Downloads')
+    if os.path.isdir(dl):
+        out.append(dl)
+    return out
 
 
 def latest_item_csv():
-    fs = [f for f in glob.glob(os.path.join(pos_folder(), '*.csv'))
+    fs = [f for d in csv_folders() for f in glob.glob(os.path.join(d, '*.csv'))
           if os.path.basename(f).lower().startswith('item')]
     if not fs:
-        sys.exit('POS取込フォルダに商品マスタのCSV（item_〜.csv）がありません。POSの「商品マスタ」→「ダウンロード」で保存してください')
+        sys.exit('商品マスタのCSV（item_〜.csv）が見つかりません。POSの「商品マスタ」→「ダウンロード」で保存してください'
+                 '（「ダウンロード」フォルダか、ドライブの POS取込 フォルダを探します）')
     return max(fs, key=os.path.getmtime)
 
 
