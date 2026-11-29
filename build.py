@@ -304,6 +304,11 @@ def main():
     all_cards = [c for c in (cr_direct(url, prices) or read_all_cards(url, prices) or cards) if released(c['exp'], exp_dates)]
     print(f'Webページ掲載 {len(all_cards)} 枚')
     web_cards = [dict(c, img=c['url']) for c in all_cards]
+    # POS書き込み用：Webと同じ表示価格（買取保証・文字の価格は除く）
+    with open(os.path.join(SITE, 'pos_prices.json'), 'w', encoding='utf-8') as f:
+        json.dump(dict(updated=up, cards=[dict(exp=c['exp'], num=c['num'], name=c['name'], sp=c.get('sp', ''), price=c['price'])
+                                          for c in all_cards if not c.get('g') and isinstance(c.get('price'), int) and c['price'] > 0]),
+                  f, ensure_ascii=False)
     with open(os.path.join(SITE, 'index.html'), 'w', encoding='utf-8') as f:
         f.write(build_web(web_cards, up, 'logo_h.png', read_rules(url), exp_order))
     shutil.copy(os.path.join(HERE, 'logo_h.png'), SITE)

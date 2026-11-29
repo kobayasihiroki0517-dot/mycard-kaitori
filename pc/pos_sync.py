@@ -1,0 +1,161 @@
+"""DMMマイカPOS（pos.mycalinks.com）の買取価格を、Webの買取表（kaitori.mycardshop.jp）と同じ価格にそろえる。
+
+使い方（コマンドプロンプトで、このファイルがあるフォルダから）
+  python pos_sync.py diff              … POSの最新CSVとWebの価格を比べ、変更一覧とアップロード用CSVを作る（POSは変えない）
+  python pos_sync.py diff --test 1     … 試験用：変更のうち1件だけのアップロード用CSVを作る
+  python pos_sync.py upload            … 作ったCSVをPOSの「CSVアップロード」から反映（画面で確認してから）
+
+・POSの商品マスタCSVは、ドライブの「MyCard買取表\\POS取込」にある最新の item_*.csv を使う
+・Webの価格は https://kaitori.mycardshop.jp/pos_prices.json（毎日の更新で作り直される）
+・買取保証（1cm10円など）のカードは書き込まない
+・POSのログインはこのツールが開くブラウザで、ご自身で行う（パスワードはどこにも保存しない。ログイン状態だけ pos_profile フォルダに残る）
+"""
+import csv, glob, html, io, json, os, re, sys, urllib.request, datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, 'POS書き込み')
+PRICES_URL = 'https://kaitori.mycardshop.jp/pos_prices.json'
+
+
+def pos_folder():
+    for d in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+        for md in ('マイドライブ', 'My Drive'):
+            p = f'{d}:\\{md}\\MyCard買取表\\POS取込'
+            if os.path.isdir(p):
+                return p
+    sys.exit('Googleドライブの「マイドライブ\\MyCard買取表\\POS取込」フォルダが見つかりません')
+
+
+def latest_item_csv():
+    fs = [f for f in glob.glob(os.path.join(pos_folder(), '*.csv'))
+          if os.path.basename(f).lower().startswith('item')]
+    if not fs:
+        sys.exit('POS取込フォルダに商品マスタのCSV（item_〜.csv）がありません。POSの「商品マスタ」→「ダウンロード」で保存してください')
+    return max(fs, key=os.path.getmtime)
+
+
+def read_csv(path):
+    raw = open(path, 'rb').read()
+    for enc in ('utf-8-sig', 'cp932'):
+        try:
+            text = raw.decode(enc); break
+        except UnicodeDecodeError:
+            continue
+    return list(csv.reader(io.StringIO(text))), enc
+
+
+def exp_norm(s):
+    return re.sub(r'[-\s]', '', str(s or '')).upper()
+
+
+def name_norm(s):
+    return re.sub(r'[（(].*?[）)]', '', re.sub(r'[\s　]', '', str(s or '')))
+
+
+def is_mirror(s):
+    return bool(re.search(r'ミラー|ボール', str(s or '')))
+
+
+def web_prices():
+    with urllib.request.urlopen(urllib.request.Request(PRICES_URL + '?t=' + str(datetime.datetime.now().timestamp()),
+                                                       headers={'User-Agent': 'Mozilla/5.0'}), timeout=60) as r:
+        j = json.loads(r.read().decode('utf-8'))
+    idx = {}
+    for c in j['cards']:
+        m = re.match(r'^(\w+)', c['num'] or '')
+        if not m:
+            continue
+        key = (exp_norm(c['exp']), m.group(1).lstrip('0') or '0', name_norm(c['name']), c['sp'] if is_mirror(c['sp']) else '')
+        idx.setdefault(key, c['price'])
+    return idx, j.get('updated', '')
+
+
+def diff(test=0):
+    os.makedirs(OUT, exist_ok=True)
+    src = latest_item_csv()
+    rows, enc = read_csv(src)
+    head = rows[0]
+    col = {h: i for i, h in enumerate(head)}
+    for need in ('商品マスタID', 'エキスパンション', 'カード番号', '商品名', 'レアリティ', '買取価格'):
+        if need not in col:
+            sys.exit(f'CSVに「{need}」の列がありません（POSのCSVの形式が変わった可能性があります）')
+    prices, updated = web_prices()
+    changes = []
+    for r in rows[1:]:
+        if len(r) <= col['買取価格'] or not r[col['商品マスタID']]:
+            continue
+        m = re.match(r'^(\w+)', r[col['カード番号']] or '')
+        if not m:
+            continue
+        rr = r[col['レアリティ']]
+        key = (exp_norm(r[col['エキスパンション']]), m.group(1).lstrip('0') or '0', name_norm(r[col['商品名']]), rr if is_mirror(rr) else '')
+        new = prices.get(key)
+        if new is None:
+            continue
+        old = re.sub(r'[^\d]', '', r[col['買取価格']] or '')
+        if old != '' and int(old) == new:
+            continue
+        changes.append((r, old, new))
+    changes.sort(key=lambda x: -x[2])
+    if test:
+        changes = changes[:test]
+    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M')
+    up = os.path.join(OUT, f'upload_{stamp}.csv')
+    with open(up, 'w', encoding=enc, newline='') as f:   # 元のCSVと同じ文字コード・同じ列で、変更する行だけ
+        w = csv.writer(f)
+        w.writerow(head)
+        for r, old, new in changes:
+            r2 = list(r) + [''] * (len(head) - len(r))
+            r2[col['買取価格']] = str(new)
+            w.writerow(r2)
+    # 確認用の一覧（ブラウザで開く）
+    rep = os.path.join(OUT, f'変更一覧_{stamp}.html')
+    tr = ''.join(f"<tr><td>{html.escape(r[col['エキスパンション']])}</td><td>{html.escape(r[col['カード番号']])}</td>"
+                 f"<td>{html.escape(r[col['商品名']])}</td><td>{html.escape(r[col['レアリティ']])}</td>"
+                 f"<td class=n>{('¥{:,}'.format(int(old))) if old else '（空欄）'}</td><td class=n><b>¥{new:,}</b></td>"
+                 f"<td class=n>{'' if not old else ('+' if new > int(old) else '') + '{:,}'.format(new - int(old))}</td></tr>"
+                 for r, old, new in changes)
+    open(rep, 'w', encoding='utf-8').write(f"""<!doctype html><meta charset=utf-8><title>POS買取価格の変更一覧</title>
+<style>body{{font-family:sans-serif;margin:24px}}table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:4px 8px}}.n{{text-align:right}}th{{background:#231916;color:#fff}}</style>
+<h1>POS買取価格の変更一覧（{len(changes)}件）</h1>
+<p>POSのCSV：{html.escape(os.path.basename(src))}／Webの価格：{html.escape(updated)}</p>
+<table><tr><th>エキスパンション</th><th>番号</th><th>商品名</th><th>レアリティ</th><th>今のPOS</th><th>新しい価格</th><th>差</th></tr>{tr}</table>""")
+    print(f'変更 {len(changes)} 件')
+    print('  確認用の一覧：', rep)
+    print('  アップロード用CSV：', up)
+    os.startfile(rep) if hasattr(os, 'startfile') else None
+
+
+def upload():
+    fs = sorted(glob.glob(os.path.join(OUT, 'upload_*.csv')), key=os.path.getmtime)
+    if not fs:
+        sys.exit('先に「python pos_sync.py diff」で アップロード用CSV を作ってください')
+    path = fs[-1]
+    n = sum(1 for _ in open(path, encoding='utf-8-sig', errors='ignore')) - 1
+    print(f'アップロードするCSV：{path}（{n}件）')
+    if input('このCSVをPOSに反映します。よろしければ yes と入力して Enter：').strip().lower() != 'yes':
+        sys.exit('中止しました')
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(os.path.join(HERE, 'pos_profile'), headless=False, accept_downloads=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto('https://pos.mycalinks.com/auth/item')
+        input('POSの画面が開きました。ログインしていなければ、開いたブラウザでご自身でログインして商品マスタの画面を表示してから Enter：')
+        upload_steps(page, path)
+        input('POSの画面で反映結果を確認したら Enter（ブラウザを閉じます）：')
+        ctx.close()
+
+
+def upload_steps(page, path):
+    # ※POS画面のボタン位置は、録画（playwright codegen）の結果を見てから正確に書き込みます
+    raise SystemExit('アップロードの自動操作はまだ設定中です（録画の結果を送ってください）')
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if a[:1] == ['diff']:
+        diff(int(a[a.index('--test') + 1]) if '--test' in a else 0)
+    elif a[:1] == ['upload']:
+        upload()
+    else:
+        print(__doc__)
