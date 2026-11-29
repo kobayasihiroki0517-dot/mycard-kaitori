@@ -147,15 +147,40 @@ def upload():
         ctx = p.chromium.launch_persistent_context(os.path.join(HERE, 'pos_profile'), headless=False, accept_downloads=True)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto('https://pos.mycalinks.com/auth/item')
-        input('POSの画面が開きました。ログインしていなければ、開いたブラウザでご自身でログインして商品マスタの画面を表示してから Enter：')
+        input('POSの画面が開きました。「商品マスタ」の画面が表示されたら Enter（ログインが必要なら、開いたブラウザでご自身でログインしてください）：')
         upload_steps(page, path)
         input('POSの画面で反映結果を確認したら Enter（ブラウザを閉じます）：')
         ctx.close()
 
 
 def upload_steps(page, path):
-    # ※POS画面のボタン位置は、録画（playwright codegen）の結果を見てから正確に書き込みます
-    raise SystemExit('アップロードの自動操作はまだ設定中です（録画の結果を送ってください）')
+    """商品マスタ →「CSVアップロード」→ 商品マスタ関連のファイル選択に CSV、対象データは「買取価格」だけにチェック"""
+    import re as _re
+    page.get_by_role('button', name='CSVアップロード').first.click()
+    page.get_by_text('CSVファイル アップロード').first.wait_for(timeout=30000)
+    page.wait_for_timeout(1000)
+    # 商品マスタ関連（ページの一番上）のファイル欄
+    page.locator('input[type=file]').first.set_input_files(path)
+    # 対象データ：商品マスタ関連の欄にあるチェックをすべて外し、「買取価格」だけ付ける
+    card = page.locator('.MuiCard-root').first
+    labels = card.locator('label.MuiFormControlLabel-root')
+    for i in range(labels.count()):
+        lb = labels.nth(i)
+        name = lb.inner_text().strip()
+        box = lb.locator('input[type=checkbox]')
+        want = (name == '買取価格')
+        if box.is_checked() != want:
+            lb.click()
+    checked = [labels.nth(i).inner_text().strip() for i in range(labels.count())
+               if labels.nth(i).locator('input[type=checkbox]').is_checked()]
+    print('対象データ（チェックあり）：', '、'.join(checked) or 'なし')
+    if checked != ['買取価格']:
+        raise SystemExit('「買取価格」だけにチェックできませんでした。画面を確認してください（アップロードはしていません）')
+    print('ファイル：', os.path.basename(path))
+    if input('画面で「ファイル」と「対象データ＝買取価格だけ」を確認しました。アップロードするなら yes と入力して Enter：').strip().lower() != 'yes':
+        raise SystemExit('中止しました（アップロードはしていません）')
+    card.get_by_role('button', name=_re.compile('^アップロード$')).click()
+    print('アップロードを押しました。確認の画面が出たら内容を見て進めてください。右上の「進捗確認」で結果を確認できます。')
 
 
 def inspect():
