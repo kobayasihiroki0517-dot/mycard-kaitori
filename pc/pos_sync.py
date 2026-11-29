@@ -4,6 +4,7 @@
   python pos_sync.py diff              … POSの最新CSVとWebの価格を比べ、変更一覧とアップロード用CSVを作る（POSは変えない）
   python pos_sync.py diff --test 1     … 試験用：変更のうち1件だけのアップロード用CSVを作る
   python pos_sync.py upload            … 作ったCSVをPOSの「CSVアップロード」から反映（画面で確認してから）
+  python pos_sync.py inspect           … 初回のみ：POSの画面の作り（ボタンの位置など）を記録してファイルに保存
 
 ・POSの商品マスタCSVは、ドライブの「MyCard買取表\\POS取込」にある最新の item_*.csv を使う
 ・Webの価格は https://kaitori.mycardshop.jp/pos_prices.json（毎日の更新で作り直される）
@@ -151,7 +152,30 @@ def upload_steps(page, path):
     raise SystemExit('アップロードの自動操作はまだ設定中です（録画の結果を送ってください）')
 
 
+def inspect():
+    """POSの商品マスタ画面と「CSVアップロード」の画面のHTMLを保存（自動操作を正確に作るため。パスワードは含まれない）"""
+    from playwright.sync_api import sync_playwright
+    os.makedirs(OUT, exist_ok=True)
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(os.path.join(HERE, 'pos_profile'), headless=False)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto('https://pos.mycalinks.com/auth/item')
+        input('① 開いたブラウザでログインし、「商品マスタ」の画面を表示したら Enter：')
+        open(os.path.join(OUT, 'inspect_1_商品マスタ.html'), 'w', encoding='utf-8').write(page.content())
+        input('② 画面の「CSVアップロード」を押して、ファイルを選ぶ画面（ダイアログ）を表示したら Enter（ファイルは選ばず、アップロードもしないでください）：')
+        open(os.path.join(OUT, 'inspect_2_CSVアップロード.html'), 'w', encoding='utf-8').write(page.content())
+        page.screenshot(path=os.path.join(OUT, 'inspect_2_CSVアップロード.png'), full_page=True)
+        input('③ ダイアログを閉じて（キャンセル）、「ダウンロード」を押して出る画面を表示したら Enter（ダウンロードはしなくて大丈夫です）：')
+        open(os.path.join(OUT, 'inspect_3_ダウンロード.html'), 'w', encoding='utf-8').write(page.content())
+        page.screenshot(path=os.path.join(OUT, 'inspect_3_ダウンロード.png'), full_page=True)
+        ctx.close()
+    print('保存しました：', OUT)
+    print('このフォルダの inspect_ で始まる5つのファイルを送ってください')
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['inspect']:
+        inspect(); sys.exit()
     a = sys.argv[1:]
     if a[:1] == ['diff']:
         diff(int(a[a.index('--test') + 1]) if '--test' in a else 0)
